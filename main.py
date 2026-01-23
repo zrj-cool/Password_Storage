@@ -3,10 +3,15 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QH
                             QPushButton, QLabel, QLineEdit, QTextEdit, QStackedWidget, 
                             QScrollArea, QFrame, QGridLayout, QComboBox, QSizePolicy, 
                             QStyledItemDelegate, QStyle, QListView, QProgressBar)
-from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRectF
+from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRectF, QParallelAnimationGroup
 from PyQt6.QtGui import QCursor, QShortcut, QKeySequence, QPainter, QColor, QPainterPath, QLinearGradient, QIcon, QPixmap
+from PyQt6.QtWidgets import QGraphicsOpacityEffect
 from data_service import DataService
 from security_engine import SecurityEngine
+
+# ================= 动画配置 =================
+ANIM_DURATION = 300  # 统一动画时长：300ms
+ANIM_EASING = QEasingCurve.Type.OutCubic  # 统一缓动曲线
 
 # ================= 1. 品牌 Logo 绘图组件 (渐变强化版) =================
 class NestLogo(QWidget):
@@ -64,13 +69,14 @@ class Toast(QFrame):
         layout = QHBoxLayout(self); label = QLabel(message); label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setStyleSheet("font-weight: bold; border: none; background: transparent;")
         layout.addWidget(label); self.move((parent.width() - self.width()) // 2, -50)
-        self.anim = QPropertyAnimation(self, b"pos"); self.anim.setDuration(400); self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.anim = QPropertyAnimation(self, b"pos"); self.anim.setDuration(ANIM_DURATION); self.anim.setEasingCurve(ANIM_EASING)
         self.anim.setEndValue(QPoint((parent.width() - self.width()) // 2, 30))
         self.show(); self.anim.start()
         QTimer.singleShot(2000, self.fade_out)
     def fade_out(self):
-        self.anim_back = QPropertyAnimation(self, b"pos"); self.anim_back.setDuration(400)
-        self.anim_back.setEndValue(QPoint(self.x(), -50)); self.anim_back.finished.connect(self.deleteLater); self.anim_back.start()
+        self.anim_back = QPropertyAnimation(self, b"pos"); self.anim_back.setDuration(ANIM_DURATION)
+        self.anim_back.setEndValue(QPoint(self.x(), -50)); self.anim_back.setEasingCurve(ANIM_EASING); self.anim_back.finished.connect(self.deleteLater); self.anim_back.start()
+
 
 class CustomConfirmDialog(QWidget):
     def __init__(self, parent, title, message, on_confirm):
@@ -116,8 +122,8 @@ class PasswordCard(QFrame):
     def __init__(self, data, parent=None):
         super().__init__(parent)
         self.data, self.parent_window = data, parent
+        self.is_selected = False
         self.setFixedHeight(95); self.setObjectName("PCard")
-        self.setStyleSheet("#PCard { background: rgba(255, 255, 255, 8); border: 1px solid rgba(255, 255, 255, 12); border-radius: 24px; } #PCard:hover { background: rgba(255, 255, 255, 18); border-color: rgba(255, 255, 255, 30); }")
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         l = QHBoxLayout(self); l.setContentsMargins(24, 0, 24, 0); l.setSpacing(20)
         icon = QLabel(data['site_name'][0].upper()); icon.setFixedSize(52, 52); icon.setStyleSheet('background: rgba(255, 255, 255, 12); border-radius: 16px; font-size: 22px; font-weight: bold; color: #60a5fa; border: none;')
@@ -125,9 +131,29 @@ class PasswordCard(QFrame):
         site = QLabel(data['site_name']); site.setStyleSheet('font-size: 16px; font-weight: bold; color: #e5e5e5; border: none; background: transparent;')
         user = QLabel(data['username']); user.setStyleSheet('font-size: 12px; color: #525252; border: none; background: transparent;')
         info.addWidget(site); info.addWidget(user); l.addWidget(icon); l.addLayout(info); l.addStretch()
-        hint = QLabel('点击查看'); hint.setStyleSheet('font-size: 10px; color: rgba(59, 130, 246, 0.4); text-transform: uppercase; border: none; background: transparent;'); l.addWidget(hint)
+        self.hint = QLabel('点击选中'); self.hint.setStyleSheet('font-size: 10px; color: rgba(59, 130, 246, 0.4); text-transform: uppercase; border: none; background: transparent;'); l.addWidget(self.hint)
+        self.update_style()  # 在创建所有UI元素后再更新样式
+    
+    def update_style(self):
+        if self.is_selected:
+            self.setStyleSheet("#PCard { background: rgba(59, 130, 246, 0.15); border: 2px solid rgba(59, 130, 246, 0.6); border-radius: 24px; }")
+            self.hint.setText('已选中')
+        else:
+            self.setStyleSheet("#PCard { background: rgba(255, 255, 255, 8); border: 1px solid rgba(255, 255, 255, 12); border-radius: 24px; } #PCard:hover { background: rgba(255, 255, 255, 18); border-color: rgba(255, 255, 255, 30); }")
+            self.hint.setText('点击选中')
+    
+    def set_selected(self, selected):
+        self.is_selected = selected
+        self.update_style()
+    
     def mousePressEvent(self, event):
-        if self.parent_window: self.parent_window.show_detail_page(self.data['id'])
+        if self.parent_window: 
+            self.parent_window.select_card(self)
+    
+    def mouseDoubleClickEvent(self, event):
+        if self.parent_window: 
+            self.parent_window.show_detail_page(self.data['id'])
+
 
 class AddCard(QFrame):
     def __init__(self, parent=None):
@@ -147,9 +173,10 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.security_engine, self.data_service = None, None
         self.current_account_id, self.editing_id = None, None
+        self.selected_card = None  # 当前选中的卡片
         self.category_buttons = []
         self.clipboard_timer = QTimer()
-        self.clipboard_remaining = 300
+        self.clipboard_remaining = 30  # 30秒倒计时
         self.init_ui()
         self.show_unlock_dialog()
 
@@ -162,6 +189,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.central_widget)
         self.main_layout = QHBoxLayout(self.central_widget); self.main_layout.setContentsMargins(0, 0, 0, 0); self.main_layout.setSpacing(0)
         self._init_sidebar(); self._init_content()
+        self._setup_shortcuts()  # 设置快捷键
+
 
     def generate_app_icon(self):
         """生成支持渐变的任务栏和窗口图标"""
@@ -194,7 +223,30 @@ class MainWindow(QMainWindow):
         sl = QHBoxLayout(sb); self.search_in = QLineEdit(); self.search_in.setPlaceholderText('搜索凭证...'); self.search_in.setStyleSheet('background: transparent; border: none; color: #fff; font-size: 14px;'); self.search_in.textChanged.connect(self.filter_accounts); sl.addWidget(self.search_in); l.addWidget(sb)
         sc = QScrollArea(); sc.setWidgetResizable(True); sc.setStyleSheet('border: none; background: transparent;')
         self.acc_cont = QWidget(); self.acc_lay = QVBoxLayout(self.acc_cont); self.acc_lay.setContentsMargins(0, 20, 0, 20); self.acc_lay.setSpacing(20); self.acc_lay.setAlignment(Qt.AlignmentFlag.AlignTop)
-        sc.setWidget(self.acc_cont); l.addWidget(sc); return v
+        sc.setWidget(self.acc_cont); l.addWidget(sc)
+        
+        # 剪贴板倒计时进度条
+        self.clipboard_bar_container = QWidget()
+        self.clipboard_bar_container.setFixedHeight(60)
+        self.clipboard_bar_container.hide()  # 默认隐藏
+        bar_layout = QVBoxLayout(self.clipboard_bar_container)
+        bar_layout.setContentsMargins(0, 10, 0, 10)
+        bar_layout.setSpacing(8)
+        
+        self.clipboard_label = QLabel('密码已复制到剪贴板')
+        self.clipboard_label.setStyleSheet('color: #3b82f6; font-size: 12px; font-weight: bold; background: transparent;')
+        self.clipboard_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        
+        self.clipboard_progress = QProgressBar()
+        self.clipboard_progress.setFixedHeight(6)
+        self.clipboard_progress.setTextVisible(False)
+        self.clipboard_progress.setStyleSheet('QProgressBar { background: rgba(255,255,255,0.05); border: none; border-radius: 3px; } QProgressBar::chunk { background: #3b82f6; border-radius: 3px; }')
+        
+        bar_layout.addWidget(self.clipboard_label)
+        bar_layout.addWidget(self.clipboard_progress)
+        l.addWidget(self.clipboard_bar_container)
+        
+        return v
 
     def _create_add_view(self):
         view_widget = QWidget(); layout = QVBoxLayout(view_widget); layout.setContentsMargins(0, 0, 0, 0)
@@ -206,14 +258,52 @@ class MainWindow(QMainWindow):
         form_cont = QWidget(); form_lay = QVBoxLayout(form_cont); form_lay.setContentsMargins(40, 20, 40, 40); form_lay.setSpacing(32)
         self.atit = QLabel('录入凭证'); self.atit.setStyleSheet('font-size: 32px; font-weight: bold; color: #fff; background: transparent;'); form_lay.addWidget(self.atit)
         g = QGridLayout(); g.setSpacing(24)
-        self.asite = QLineEdit(); self.asite.setStyleSheet(self._input_style()); g.addWidget(QLabel('站点名称'), 0, 0); g.addWidget(self.asite, 1, 0)
+        site_lbl = QLabel('站点名称'); site_lbl.setStyleSheet('color: #999; font-size: 12px; background: transparent; border: none;')
+        self.asite = QLineEdit(); self.asite.setStyleSheet(self._input_style()); g.addWidget(site_lbl, 0, 0); g.addWidget(self.asite, 1, 0)
+        cat_lbl = QLabel('所属分类'); cat_lbl.setStyleSheet('color: #999; font-size: 12px; background: transparent; border: none;')
         self.acat = QComboBox(); self.acat.setStyleSheet(self._combo_style()); self.acat.setView(QListView()); self.acat.setItemDelegate(NoFocusDelegate())
-        v_win = self.acat.view().window(); v_win.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
-        v_win.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); self.acat.view().setStyleSheet("background: transparent; border: none;")
-        g.addWidget(QLabel('所属分类'), 0, 1); g.addWidget(self.acat, 1, 1)
-        self.auser = QLineEdit(); self.auser.setStyleSheet(self._input_style()); g.addWidget(QLabel('用户名'), 2, 0); g.addWidget(self.auser, 3, 0)
-        self.apwd = QLineEdit(); self.apwd.setEchoMode(QLineEdit.EchoMode.Password); self.apwd.setStyleSheet(self._input_style()); g.addWidget(QLabel('初始密码'), 2, 1); g.addWidget(self.apwd, 3, 1)
-        self.anote = QTextEdit(); self.anote.setFixedHeight(120); self.anote.setStyleSheet(self._textarea_style()); g.addWidget(QLabel('备注记录'), 4, 0); g.addWidget(self.anote, 5, 0, 1, 2)
+        # 设置弹出窗口样式，移除白色边框
+        popup = self.acat.view().window()
+        popup.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        popup.setStyleSheet("background: #1a1a1e; border-radius: 12px;")
+        g.addWidget(cat_lbl, 0, 1); g.addWidget(self.acat, 1, 1)
+        user_lbl = QLabel('用户名'); user_lbl.setStyleSheet('color: #999; font-size: 12px; background: transparent; border: none;')
+        self.auser = QLineEdit(); self.auser.setStyleSheet(self._input_style()); g.addWidget(user_lbl, 2, 0); g.addWidget(self.auser, 3, 0)
+        pwd_lbl = QLabel('初始密码'); pwd_lbl.setStyleSheet('color: #999; font-size: 12px; background: transparent; border: none;')
+        # 创建密码输入框容器
+        pwd_container = QWidget()
+        pwd_container.setStyleSheet('background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.05); border-radius: 16px;')
+        pwd_layout = QHBoxLayout(pwd_container)
+        pwd_layout.setContentsMargins(16, 0, 8, 0)
+        pwd_layout.setSpacing(0)
+        self.apwd = QLineEdit()
+        self.apwd.setEchoMode(QLineEdit.EchoMode.Password)
+        self.apwd.setStyleSheet('QLineEdit { background: transparent; border: none; color: #fff; padding: 16px 0; }')
+        # 创建眼睛图标切换按钮 - 使用简洁的文字图标
+        self.pwd_toggle_btn = QPushButton('显示')
+        self.pwd_toggle_btn.setFixedHeight(40)
+        self.pwd_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pwd_toggle_btn.setStyleSheet('''
+            QPushButton { 
+                background: transparent; 
+                border: none; 
+                color: #666; 
+                font-size: 11px; 
+                padding: 0 12px;
+                border-radius: 8px; 
+            } 
+            QPushButton:hover { 
+                background: rgba(255,255,255,0.05); 
+                color: #3b82f6; 
+            }
+        ''')
+        self.pwd_toggle_btn.clicked.connect(self.toggle_password_visibility)
+        pwd_layout.addWidget(self.apwd)
+        pwd_layout.addWidget(self.pwd_toggle_btn)
+        g.addWidget(pwd_lbl, 2, 1); g.addWidget(pwd_container, 3, 1)
+        note_lbl = QLabel('备注记录'); note_lbl.setStyleSheet('color: #999; font-size: 12px; background: transparent; border: none;')
+        self.anote = QTextEdit(); self.anote.setFixedHeight(120); self.anote.setStyleSheet(self._textarea_style()); g.addWidget(note_lbl, 4, 0); g.addWidget(self.anote, 5, 0, 1, 2)
         form_lay.addLayout(g); form_lay.addStretch(); sc.setWidget(form_cont); layout.addWidget(sc)
         foot = QWidget(); foot.setFixedHeight(100); f_lay = QHBoxLayout(foot); f_lay.setContentsMargins(40, 0, 40, 0); f_lay.addStretch()
         self.asave = QPushButton('保存记录信息'); self.asave.setFixedSize(220, 46); self.asave.clicked.connect(self.save_account); self.asave.setStyleSheet('background: #3b82f6; color: #fff; font-weight: bold; border-radius: 14px; font-size: 13px;')
@@ -253,7 +343,50 @@ class MainWindow(QMainWindow):
         v.addWidget(l); v.addWidget(self.pdisp); lay.addLayout(v); lay.addStretch(); copy = QPushButton("复制"); copy.setFixedSize(100, 48); copy.clicked.connect(self.copy_pwd); copy.setStyleSheet('background: #3b82f6; color: white; border-radius: 14px; border: none; font-weight: bold;'); lay.addWidget(copy); return f
 
     def _input_style(self): return 'QLineEdit { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.05); border-radius: 16px; padding: 16px; color: #fff; }'
-    def _combo_style(self): return 'QComboBox { background: rgba(255,255,255,0.05); border-radius: 16px; padding: 12px 20px; color: #fff; border: 1px solid rgba(255,255,255,0.05); } QComboBox QAbstractItemView { background-color: #1a1a1e; border: 1px solid rgba(255,255,255,0.15); border-radius: 18px; outline: none; padding: 10px; margin: 10px; } QComboBox QAbstractItemView::item { height: 48px; padding-left: 15px; color: #a0a0a0; border-radius: 10px; margin: 3px 0px; } QComboBox QAbstractItemView::item:selected { background-color: rgba(59, 130, 246, 0.25); color: #3b82f6; font-weight: bold; }'
+    def _combo_style(self): return '''QComboBox { 
+        background: rgba(255,255,255,0.05); 
+        border-radius: 16px; 
+        padding: 12px 20px; 
+        color: #fff; 
+        border: 1px solid rgba(255,255,255,0.05); 
+    } 
+    QComboBox::drop-down { 
+        border: none; 
+        width: 30px; 
+    } 
+    QComboBox::down-arrow { 
+        image: none; 
+        border-left: 5px solid transparent; 
+        border-right: 5px solid transparent; 
+        border-top: 6px solid #888; 
+        margin-right: 10px; 
+    } 
+    QComboBox QAbstractItemView { 
+        background-color: #1a1a1e; 
+        border: 1px solid rgba(59, 130, 246, 0.3); 
+        border-radius: 12px; 
+        outline: none; 
+        padding: 12px; 
+        margin: 0px;
+        selection-background-color: rgba(59, 130, 246, 0.25); 
+    } 
+    QComboBox QAbstractItemView::item { 
+        height: 44px; 
+        padding-left: 16px; 
+        color: #ccc; 
+        border-radius: 8px; 
+        margin: 2px 4px; 
+        background-color: transparent;
+    } 
+    QComboBox QAbstractItemView::item:hover { 
+        background-color: rgba(255, 255, 255, 0.05); 
+        color: #fff; 
+    } 
+    QComboBox QAbstractItemView::item:selected { 
+        background-color: rgba(59, 130, 246, 0.25); 
+        color: #3b82f6; 
+        font-weight: bold; 
+    }'''
     def _textarea_style(self): return 'QTextEdit { background: rgba(255,255,255,0.05); border-radius: 16px; padding: 16px; color: #fff; border: 1px solid rgba(255,255,255,0.05); }'
 
     def unlock(self, p):
@@ -295,7 +428,35 @@ class MainWindow(QMainWindow):
             self.dico.setText(acc['site_name'][0].upper()); self.dsite.setText(acc['site_name']); self.dcat.setText(acc['category_name'] or '未分类')
             self.duser_c.findChild(QLabel, "V").setText(acc['username']); self.dnote_c.findChild(QLabel, "V").setText(acc['notes'] or '无详细备注内容'); self.switch_view('detail')
 
-    def switch_view(self, n): v = {'list': self.list_view, 'add': self.add_view, 'detail': self.detail_view}; self.stacked.setCurrentWidget(v[n])
+    def switch_view(self, n):
+        """页面切换with淡入淡出动画"""
+        v = {'list': self.list_view, 'add': self.add_view, 'detail': self.detail_view}
+        target_widget = v[n]
+        
+        # 如果已经是当前页面，不执行动画
+        if self.stacked.currentWidget() == target_widget:
+            return
+        
+        # 为当前页面和目标页面设置透明度效果
+        current_widget = self.stacked.currentWidget()
+        
+        # 创建透明度效果
+        if not hasattr(target_widget, 'opacity_effect'):
+            target_widget.opacity_effect = QGraphicsOpacityEffect()
+            target_widget.setGraphicsEffect(target_widget.opacity_effect)
+        
+        # 先切换到目标页面（透明度为0）
+        target_widget.opacity_effect.setOpacity(0)
+        self.stacked.setCurrentWidget(target_widget)
+        
+        # 淡入动画
+        self.fade_in_anim = QPropertyAnimation(target_widget.opacity_effect, b"opacity")
+        self.fade_in_anim.setDuration(ANIM_DURATION)
+        self.fade_in_anim.setStartValue(0)
+        self.fade_in_anim.setEndValue(1)
+        self.fade_in_anim.setEasingCurve(ANIM_EASING)
+        self.fade_in_anim.start()
+    
     def show_add_page(self): self.editing_id = None; self.asite.clear(); self.auser.clear(); self.apwd.clear(); self.anote.clear(); self.atit.setText('录入凭证'); self.asave.setText('保存记录信息'); self.switch_view('add')
     def show_edit_page(self):
         acc = self.data_service.get_account(self.current_account_id)
@@ -335,7 +496,101 @@ class MainWindow(QMainWindow):
     def save_new_category(self):
         if n := self.add_cat_in.text().strip(): self.data_service.add_category(n); self.load_categories()
         self.add_cat_in.hide(); self.add_cat_btn.show(); self.add_cat_in.clear()
-    def _setup_shortcuts(self): pass
+    
+    def toggle_password_visibility(self):
+        """切换密码可见性"""
+        if self.apwd.echoMode() == QLineEdit.EchoMode.Password:
+            self.apwd.setEchoMode(QLineEdit.EchoMode.Normal)
+            self.pwd_toggle_btn.setText('隐藏')
+        else:
+            self.apwd.setEchoMode(QLineEdit.EchoMode.Password)
+            self.pwd_toggle_btn.setText('显示')
+    
+    def select_card(self, card):
+        """选中卡片"""
+        # 取消之前选中的卡片
+        if self.selected_card and self.selected_card != card:
+            self.selected_card.set_selected(False)
+        # 选中新卡片
+        self.selected_card = card
+        card.set_selected(True)
+    
+    def copy_selected_password(self):
+        """复制选中卡片的密码 (Ctrl+C)"""
+        if self.selected_card and self.data_service and self.security_engine:
+            account_id = self.selected_card.data['id']
+            acc = self.data_service.get_account(account_id)
+            if acc:
+                decrypted_pwd = self.security_engine.decrypt(acc['password'])
+                QApplication.clipboard().setText(decrypted_pwd)
+                Toast(self, "密码已复制")
+                # 启动 30 秒倒计时
+                self.start_clipboard_timer()
+    
+    def start_clipboard_timer(self):
+        """启动剪贴板倒计时"""
+        self.clipboard_remaining = 30
+        self.clipboard_progress.setValue(100)
+        self.clipboard_label.setText('密码已复制到剪贴板，30秒后自动清空')
+        self.clipboard_label.setStyleSheet('color: #3b82f6; font-size: 12px; font-weight: bold; background: transparent;')
+        
+        # 滑入动画
+        if not hasattr(self.clipboard_bar_container, 'opacity_effect'):
+            self.clipboard_bar_container.opacity_effect = QGraphicsOpacityEffect()
+            self.clipboard_bar_container.setGraphicsEffect(self.clipboard_bar_container.opacity_effect)
+        
+        self.clipboard_bar_container.opacity_effect.setOpacity(0)
+        self.clipboard_bar_container.show()
+        
+        # 淡入动画
+        self.clipboard_fade_in = QPropertyAnimation(self.clipboard_bar_container.opacity_effect, b"opacity")
+        self.clipboard_fade_in.setDuration(ANIM_DURATION)
+        self.clipboard_fade_in.setStartValue(0)
+        self.clipboard_fade_in.setEndValue(1)
+        self.clipboard_fade_in.setEasingCurve(ANIM_EASING)
+        self.clipboard_fade_in.start()
+        
+        if self.clipboard_timer.isActive():
+            self.clipboard_timer.stop()
+        try:
+            self.clipboard_timer.timeout.disconnect()
+        except:
+            pass
+        
+        self.clipboard_timer.timeout.connect(self.update_clipboard_progress)
+        self.clipboard_timer.start(100)  # 每 100ms 更新一次
+    
+    
+    def update_clipboard_progress(self):
+        """更新剪贴板倒计时进度"""
+        self.clipboard_remaining -= 0.1
+        progress_value = int((self.clipboard_remaining / 30) * 100)
+        self.clipboard_progress.setValue(max(0, progress_value))
+        
+        seconds_left = int(self.clipboard_remaining)
+        self.clipboard_label.setText(f'剪贴板将在 {seconds_left} 秒后清空')
+        
+        if self.clipboard_remaining <= 0:
+            self.clipboard_timer.stop()
+            QApplication.clipboard().clear()
+            self.clipboard_label.setText('剪贴板已清空')
+            self.clipboard_label.setStyleSheet('color: #666; font-size: 12px; font-weight: bold; background: transparent;')
+            
+            # 淡出动画
+            self.clipboard_fade_out = QPropertyAnimation(self.clipboard_bar_container.opacity_effect, b"opacity")
+            self.clipboard_fade_out.setDuration(ANIM_DURATION)
+            self.clipboard_fade_out.setStartValue(1)
+            self.clipboard_fade_out.setEndValue(0)
+            self.clipboard_fade_out.setEasingCurve(ANIM_EASING)
+            self.clipboard_fade_out.finished.connect(self.clipboard_bar_container.hide)
+            # 延迟1秒后开始淡出
+            QTimer.singleShot(1000, self.clipboard_fade_out.start)
+    
+    
+    def _setup_shortcuts(self):
+        # 设置 Ctrl+C 快捷键复制密码
+        copy_shortcut = QShortcut(QKeySequence('Ctrl+C'), self)
+        copy_shortcut.activated.connect(self.copy_selected_password)
 
 if __name__ == '__main__':
     app = QApplication(sys.argv); app.setStyle('Fusion'); w = MainWindow(); w.show(); sys.exit(app.exec())
