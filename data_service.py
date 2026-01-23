@@ -44,10 +44,17 @@ class DataService:
                 password TEXT NOT NULL,
                 notes TEXT,
                 category_id INTEGER,
+                sort_order INTEGER DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (category_id) REFERENCES categories(id)
             )
         ''')
+        
+        # 检查是否需要迁移（添加 sort_order 字段）
+        cursor.execute("PRAGMA table_info(accounts)")
+        columns = [column[1] for column in cursor.fetchall()]
+        if 'sort_order' not in columns:
+            cursor.execute('ALTER TABLE accounts ADD COLUMN sort_order INTEGER DEFAULT 0')
         
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS master_password (
@@ -132,27 +139,27 @@ class DataService:
         
         if category_id is not None:
             cursor.execute('''
-                SELECT a.id, a.site_name, a.username, a.password, a.notes, a.category_id, c.name, c.color
+                SELECT a.id, a.site_name, a.username, a.password, a.notes, a.category_id, c.name, c.color, a.sort_order
                 FROM accounts a
                 LEFT JOIN categories c ON a.category_id = c.id
                 WHERE a.category_id = ?
-                ORDER BY a.id DESC
+                ORDER BY a.sort_order ASC, a.id DESC
             ''', (category_id,))
         elif search:
             search_pattern = f'%{search}%'
             cursor.execute('''
-                SELECT a.id, a.site_name, a.username, a.password, a.notes, a.category_id, c.name, c.color
+                SELECT a.id, a.site_name, a.username, a.password, a.notes, a.category_id, c.name, c.color, a.sort_order
                 FROM accounts a
                 LEFT JOIN categories c ON a.category_id = c.id
                 WHERE a.site_name LIKE ? OR a.username LIKE ? OR a.notes LIKE ?
-                ORDER BY a.id DESC
+                ORDER BY a.sort_order ASC, a.id DESC
             ''', (search_pattern, search_pattern, search_pattern))
         else:
             cursor.execute('''
-                SELECT a.id, a.site_name, a.username, a.password, a.notes, a.category_id, c.name, c.color
+                SELECT a.id, a.site_name, a.username, a.password, a.notes, a.category_id, c.name, c.color, a.sort_order
                 FROM accounts a
                 LEFT JOIN categories c ON a.category_id = c.id
-                ORDER BY a.id DESC
+                ORDER BY a.sort_order ASC, a.id DESC
             ''')
         
         rows = cursor.fetchall()
@@ -166,8 +173,18 @@ class DataService:
             'notes': row[4],
             'category_id': row[5],
             'category_name': row[6],
-            'category_color': row[7]
+            'category_color': row[7],
+            'sort_order': row[8]
         } for row in rows]
+
+    def update_account_order(self, orders: List[Dict[str, int]]):
+        """批量更新账号排序"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        for item in orders:
+            cursor.execute('UPDATE accounts SET sort_order = ? WHERE id = ?', (item['sort_order'], item['account_id']))
+        conn.commit()
+        conn.close()
 
     def get_account(self, account_id: int) -> Optional[Dict]:
         conn = self._get_connection()

@@ -3,8 +3,8 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QH
                             QPushButton, QLabel, QLineEdit, QTextEdit, QStackedWidget, 
                             QScrollArea, QFrame, QGridLayout, QComboBox, QSizePolicy, 
                             QStyledItemDelegate, QStyle, QListView, QProgressBar)
-from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRectF, QParallelAnimationGroup
-from PyQt6.QtGui import QCursor, QShortcut, QKeySequence, QPainter, QColor, QPainterPath, QLinearGradient, QIcon, QPixmap
+from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRectF, QParallelAnimationGroup, QMimeData
+from PyQt6.QtGui import QCursor, QShortcut, QKeySequence, QPainter, QColor, QPainterPath, QLinearGradient, QIcon, QPixmap, QDrag
 from PyQt6.QtWidgets import QGraphicsOpacityEffect
 from data_service import DataService
 from security_engine import SecurityEngine
@@ -147,8 +147,27 @@ class PasswordCard(QFrame):
         self.update_style()
     
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_start_pos = event.pos()
         if self.parent_window: 
             self.parent_window.select_card(self)
+    
+    def mouseMoveEvent(self, event):
+        if not (event.buttons() & Qt.MouseButton.LeftButton) or not self.is_selected:
+            return
+        if (event.pos() - self.drag_start_pos).manhattanLength() < QApplication.startDragDistance():
+            return
+        
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setText(str(self.data['id']))
+        drag.setMimeData(mime)
+        
+        pixmap = self.grab()
+        drag.setPixmap(pixmap)
+        drag.setHotSpot(event.pos())
+        
+        drag.exec(Qt.DropAction.MoveAction)
     
     def mouseDoubleClickEvent(self, event):
         if self.parent_window: 
@@ -246,7 +265,55 @@ class MainWindow(QMainWindow):
         bar_layout.addWidget(self.clipboard_progress)
         l.addWidget(self.clipboard_bar_container)
         
+        # 开启拖放支持
+        self.acc_cont.setAcceptDrops(True)
+        self.acc_cont.dragEnterEvent = self._drag_enter_event
+        self.acc_cont.dropEvent = self._drop_event
+        
         return v
+
+    def _drag_enter_event(self, event):
+        if event.mimeData().hasText():
+            event.acceptProposedAction()
+
+    def _drop_event(self, event):
+        account_id = int(event.mimeData().text())
+        pos = event.position().toPoint()
+        
+        # 找到落点在布局中的位置
+        new_index = -1
+        for i in range(self.acc_lay.count()):
+            widget = self.acc_lay.itemAt(i).widget()
+            if not widget: continue
+            if pos.y() < widget.geometry().center().y():
+                new_index = i
+                break
+        
+        if new_index == -1: new_index = self.acc_lay.count() - 1
+        
+        # 找到被拖拽的 widget 并移动它
+        target_widget = None
+        for i in range(self.acc_lay.count()):
+            w = self.acc_lay.itemAt(i).widget()
+            if isinstance(w, PasswordCard) and w.data['id'] == account_id:
+                target_widget = w
+                break
+        
+        if target_widget and self.acc_lay.indexOf(target_widget) != new_index:
+            self.acc_lay.removeWidget(target_widget)
+            self.acc_lay.insertWidget(new_index, target_widget)
+            # 保存新顺序
+            self.save_current_order()
+            Toast(self, "位置已更新")
+
+    def save_current_order(self):
+        orders = []
+        for i in range(self.acc_lay.count()):
+            w = self.acc_lay.itemAt(i).widget()
+            if isinstance(w, PasswordCard):
+                orders.append({'account_id': w.data['id'], 'sort_order': i})
+        if orders:
+            self.data_service.update_account_order(orders)
 
     def _create_add_view(self):
         view_widget = QWidget(); layout = QVBoxLayout(view_widget); layout.setContentsMargins(0, 0, 0, 0)
